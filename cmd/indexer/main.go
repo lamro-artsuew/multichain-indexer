@@ -131,25 +131,41 @@ func runIndexer(chains []string, configPath string, debug, manual, catchup, from
 	}
 	defer kvstore.Close()
 
-	logger.Info("Connecting to NATS", "url", services.Nats.URL)
-	natsConn, err := infra.GetNATSConnection(services.Nats, string(cfg.Environment))
-	if err != nil {
-		logger.Fatal("Create NATS connection failed", "err", err)
+	// --- Message bus setup (NATS or Redpanda) ---
+	var emitter events.Emitter
+	switch services.MessageBus {
+	case config.MessageBusRedpanda:
+		logger.Info("Connecting to Redpanda", "brokers", services.Redpanda.Brokers)
+		rpManager, err := infra.GetRedpandaConnection(services.Redpanda)
+		if err != nil {
+			logger.Fatal("Create Redpanda connection failed", "err", err)
+		}
+		defer rpManager.Close()
+		logger.Info("Redpanda connection established")
+
+		eventQueue := rpManager.NewMessageQueue(infra.TransferEventTopicQueue)
+		utxoQueue := rpManager.NewMessageQueue(infra.UTXOEventTopicQueue)
+		emitter = events.NewEmitter(eventQueue, utxoQueue, services.Redpanda.TopicPrefix)
+	default: // "nats" or empty (backwards compatible)
+		logger.Info("Connecting to NATS", "url", services.Nats.URL)
+		natsConn, err := infra.GetNATSConnection(services.Nats, string(cfg.Environment))
+		if err != nil {
+			logger.Fatal("Create NATS connection failed", "err", err)
+		}
+		defer natsConn.Close()
+		logger.Info("NATS connection established")
+
+		eventQueueManager := infra.NewNATsMessageQueueManager("transfer", []string{
+			"transfer.event.*",
+		}, natsConn)
+		eventQueue := eventQueueManager.NewMessageQueue("dispatch")
+
+		utxoQueueManager := infra.NewNATsMessageQueueManager("utxo", []string{
+			"utxo.event.*",
+		}, natsConn)
+		utxoQueue := utxoQueueManager.NewMessageQueue("dispatch")
+		emitter = events.NewEmitter(eventQueue, utxoQueue, services.Nats.SubjectPrefix)
 	}
-	defer natsConn.Close()
-	logger.Info("NATS connection established")
-
-	eventQueueManager := infra.NewNATsMessageQueueManager("transfer", []string{
-		"transfer.event.*",
-	}, natsConn)
-	eventQueue := eventQueueManager.NewMessageQueue("dispatch")
-
-	utxoQueueManager := infra.NewNATsMessageQueueManager("utxo", []string{
-		"utxo.event.*",
-	}, natsConn)
-	utxoQueue := utxoQueueManager.NewMessageQueue("dispatch")
-
-	emitter := events.NewEmitter(eventQueue, utxoQueue, services.Nats.SubjectPrefix)
 	defer emitter.Close()
 
 	// start address bloom filter (Initialize is optional)

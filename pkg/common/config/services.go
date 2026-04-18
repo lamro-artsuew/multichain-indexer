@@ -2,15 +2,31 @@ package config
 
 import "github.com/fystack/multichain-indexer/pkg/common/enum"
 
+// MessageBusType selects between NATS and Redpanda/Kafka for event emission.
+type MessageBusType string
+
+const (
+	MessageBusNATS     MessageBusType = "nats"
+	MessageBusRedpanda MessageBusType = "redpanda"
+)
+
 type Services struct {
 	Port        int                `yaml:"port" validate:"required,min=1,max=65535"`
 	Worker      WorkerConfig       `yaml:"worker"`
+	MessageBus  MessageBusType     `yaml:"message_bus"` // "nats" or "redpanda"
 	Nats        NatsConfig         `yaml:"nats"`
+	Redpanda    RedpandaConfig     `yaml:"redpanda"`
 	Database    *DatabaseConfig    `yaml:"database,omitempty"`
 	KVS         KVSConfig          `yaml:"kvstore"`
 	Badger      BadgerConfig       `yaml:"badger"`
 	Redis       RedisConfig        `yaml:"redis"`
 	Bloomfilter *BloomfilterConfig `yaml:"bloomfilter,omitempty"`
+}
+
+type RedpandaConfig struct {
+	Brokers     []string `yaml:"brokers"`
+	TopicPrefix string   `yaml:"topic_prefix"`
+	MaxRetries  int      `yaml:"max_retries"`
 }
 
 type WorkerConfig struct {

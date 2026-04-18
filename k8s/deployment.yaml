@@ -1,0 +1,154 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: blockchain
+  labels:
+    app.kubernetes.io/part-of: cryptacount
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: multichain-indexer
+  namespace: blockchain
+  labels:
+    app: multichain-indexer
+    tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: multichain-indexer
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: multichain-indexer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/health"
+    spec:
+      imagePullSecrets:
+        - name: harbor-registry
+      containers:
+        - name: indexer
+          image: harbor.157.180.105.202.nip.io/osonx/multichain-indexer:latest
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: TRON_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: multichain-indexer-secrets
+                  key: tron-api-key
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: multichain-indexer-secrets
+                  key: db-password
+          volumeMounts:
+            - name: badger-data
+              mountPath: /data/badger
+            - name: config
+              mountPath: /app/configs/production.yaml
+              subPath: production.yaml
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: badger-data
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: config
+          configMap:
+            name: multichain-indexer-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: multichain-indexer
+  namespace: blockchain
+  labels:
+    app: multichain-indexer
+spec:
+  selector:
+    app: multichain-indexer
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: multichain-indexer
+  namespace: blockchain
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - indexer.157.180.105.202.nip.io
+      secretName: multichain-indexer-tls
+  rules:
+    - host: indexer.157.180.105.202.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: multichain-indexer
+                port:
+                  number: 8080
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: multichain-indexer
+  namespace: blockchain
+  labels:
+    app: multichain-indexer
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app: multichain-indexer
+  endpoints:
+    - port: http
+      interval: 15s
+      path: /health
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: multichain-indexer-secrets
+  namespace: blockchain
+type: Opaque
+stringData:
+  tron-api-key: "fd8847e2-9e45-4fcf-90da-333bf2715413"
+  db-password: "wallet_engine_pass"

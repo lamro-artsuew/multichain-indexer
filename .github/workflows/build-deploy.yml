@@ -1,0 +1,88 @@
+name: Build & Deploy multichain-indexer
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+env:
+  HARBOR_REGISTRY: harbor.157.180.105.202.nip.io
+  HARBOR_PROJECT: osonx
+  IMAGE_NAME: multichain-indexer
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
+      - name: Run tests
+        run: go test ./... -short -count=1 2>&1 | tail -50
+
+      - name: Build binary (verify compilation)
+        run: CGO_ENABLED=0 go build -ldflags='-w -s' -o indexer ./cmd/indexer/main.go
+
+      - name: Set image tag
+        id: tag
+        run: echo "tag=sha-$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Build and push to Harbor via SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p 2222 157.180.105.202 >> ~/.ssh/known_hosts 2>/dev/null
+
+          # Archive source and send to server
+          tar czf /tmp/src.tar.gz --exclude='.git' --exclude='node_modules' .
+          scp -P 2222 /tmp/src.tar.gz root@157.180.105.202:/tmp/multichain-indexer-src.tar.gz
+
+          # Build on server with nerdctl
+          ssh -p 2222 root@157.180.105.202 << 'REMOTE_SCRIPT'
+            set -e
+            cd /tmp
+            rm -rf multichain-indexer-build
+            mkdir multichain-indexer-build
+            cd multichain-indexer-build
+            tar xzf /tmp/multichain-indexer-src.tar.gz
+
+            # Build image
+            nerdctl build \
+              --namespace k8s.io \
+              -t ${{ env.HARBOR_REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.tag }} \
+              -t ${{ env.HARBOR_REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ env.IMAGE_NAME }}:latest \
+              .
+
+            # Push to Harbor
+            nerdctl --namespace k8s.io push ${{ env.HARBOR_REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.tag }}
+            nerdctl --namespace k8s.io push ${{ env.HARBOR_REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ env.IMAGE_NAME }}:latest
+
+            # Cleanup
+            rm -rf /tmp/multichain-indexer-build /tmp/multichain-indexer-src.tar.gz
+          REMOTE_SCRIPT
+
+      - name: Update infra manifest
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          git clone https://x-access-token:${GH_PAT}@github.com/lamro-artsuew/cryptacount-infra.git /tmp/infra
+          cd /tmp/infra
+
+          # Update image tag in k8s manifests if they exist
+          if [ -f k8s/base/indexer/deployment.yaml ]; then
+            sed -i "s|image: .*multichain-indexer:.*|image: ${{ env.HARBOR_REGISTRY }}/${{ env.HARBOR_PROJECT }}/${{ env.IMAGE_NAME }}:${{ steps.tag.outputs.tag }}|g" \
+              k8s/base/indexer/deployment.yaml
+            git config user.name "lamro_devops"
+            git config user.email "me@alikulov.ru"
+            git add -A
+            git diff --cached --quiet || git commit -m "deploy: update multichain-indexer ${{ steps.tag.outputs.tag }}"
+            git push
+          fi

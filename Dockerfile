@@ -32,9 +32,10 @@ FROM gcr.io/distroless/cc-debian12
 
 WORKDIR /app
 COPY --from=builder /app/indexer /app/indexer
+COPY --from=builder /app/configs/production.yaml /app/configs/production.yaml
 USER 65532:65532
 
 EXPOSE 8080
 
 ENTRYPOINT ["/app/indexer"]
-CMD ["index"]
+CMD ["index", "--config", "/app/configs/production.yaml"]

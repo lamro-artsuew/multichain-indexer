@@ -4,6 +4,7 @@ data/
 logs/
 configs/config.yaml
 /indexer
+/indexer.exe
 kv-migrate
 wallet-kv-load
 

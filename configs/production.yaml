@@ -1,0 +1,172 @@
+# CryptaCount Production Config for multichain-indexer
+# Forked from fystack/multichain-indexer
+# Deploy: blockchain namespace, connects to local Erigon nodes + Redpanda
+
+version: "1.0.0"
+env: production
+
+defaults:
+  enabled: true
+  from_latest: true
+  two_way_indexing: true
+  poll_interval: 2s
+  reorg_rollback_window: 64
+  status:
+    healthy_max_pending_blocks: 50
+    slow_max_pending_blocks: 250
+  client:
+    timeout: 30s
+    max_retries: 3
+    retry_delay: 2s
+  throttle:
+    rps: 50
+    burst: 100
+    batch_size: 10
+    concurrency: 4
+    parallel: true
+
+chains:
+  ethereum:
+    network_id: "1"
+    internal_code: "ETH"
+    type: evm
+    poll_interval: 12s
+    reorg_rollback_window: 64
+    confirmations: 12
+    max_lag: 100
+    debug_trace: false
+    nodes:
+      - url: http://erigon-eth.blockchain.svc:8545
+
+  bsc:
+    network_id: "56"
+    internal_code: "BSC"
+    type: evm
+    poll_interval: 3s
+    reorg_rollback_window: 32
+    confirmations: 15
+    max_lag: 200
+    nodes:
+      - url: http://erigon-bsc.blockchain.svc:8545
+
+  polygon:
+    network_id: "137"
+    internal_code: "POLYGON"
+    type: evm
+    poll_interval: 2s
+    reorg_rollback_window: 128
+    confirmations: 64
+    max_lag: 300
+    nodes:
+      - url: http://erigon-polygon.blockchain.svc:8545
+
+  arbitrum:
+    network_id: "42161"
+    internal_code: "ARB"
+    type: evm
+    poll_interval: 1s
+    reorg_rollback_window: 0
+    confirmations: 10
+    max_lag: 500
+    nodes:
+      - url: http://arbitrum.blockchain.svc:8547
+
+  optimism:
+    network_id: "10"
+    internal_code: "OP"
+    type: evm
+    poll_interval: 2s
+    reorg_rollback_window: 0
+    confirmations: 10
+    max_lag: 300
+    nodes:
+      - url: http://optimism.blockchain.svc:8545
+
+  avalanche:
+    network_id: "43114"
+    internal_code: "AVAX"
+    type: evm
+    poll_interval: 2s
+    reorg_rollback_window: 0
+    confirmations: 12
+    max_lag: 200
+    nodes:
+      - url: http://avalanche.blockchain.svc:9650/ext/bc/C/rpc
+
+  tron:
+    network_id: "tron_mainnet"
+    internal_code: "TRON"
+    type: tron
+    poll_interval: 3s
+    reorg_rollback_window: 19
+    confirmations: 19
+    max_lag: 100
+    throttle:
+      rps: 15
+      burst: 30
+      batch_size: 1
+      concurrency: 2
+    nodes:
+      - url: https://api.trongrid.io
+        auth:
+          type: header
+          key: TRON-PRO-API-KEY
+          value: "${TRON_API_KEY}"
+
+services:
+  port: 8080
+
+  # Use Redpanda instead of NATS
+  message_bus: redpanda
+  redpanda:
+    brokers:
+      - redpanda.blockchain.svc:9092
+    topic_prefix: "indexer"
+    max_retries: 5
+
+  # NATS config (unused but kept for reference)
+  nats:
+    url: ""
+
+  # PostgreSQL for bloom filter address sync
+  database:
+    url: "postgresql://wallet_engine:${DB_PASSWORD}@wallet-engine-db.wallet-engine.svc:5432/wallet_engine?sslmode=disable"
+
+  # Embedded BadgerDB (no Consul dependency)
+  kvstore:
+    type: badger
+    badger:
+      directory: /data/badger
+      prefix: "indexer"
+
+  # Redis for bloom filter + manual worker locks
+  redis:
+    url: "redis://cryptacount-redis.cryptacount.svc:6379"
+    password: ""
+    mtls: false
+
+  # Bloom filter for address matching
+  bloomfilter:
+    type: redis
+    batch_size: 5000
+    redis:
+      key_prefix: "bf:indexer"
+      error_rate: 0.01
+      capacity: 1000000
+    sync:
+      enabled: true
+      interval: "30s"
+      batch_size: 1000
+
+  # Worker configuration
+  worker:
+    regular:
+      enabled: true
+    catchup:
+      enabled: true
+    rescanner:
+      enabled: true
+    manual:
+      enabled: true
+    mempool:
+      enabled: false
